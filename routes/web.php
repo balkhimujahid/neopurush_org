@@ -20,25 +20,7 @@ use Modules\Frontend\Http\Controllers\PaymentController;
 use GeoIp2\Database\Reader;
 use Illuminate\Support\Facades\Cache;
 
-Route::get('/toggle-sabpaisa', function () {
 
-    $path = storage_path('app/sabpaisa.json');
-
-    $data = json_decode(file_get_contents($path), true);
-
-    $next = ($data['active'] ?? 'neo') === 'neo'
-        ? 'zrow'
-        : 'neo';
-
-    file_put_contents($path, json_encode([
-        'active' => $next
-    ]), LOCK_EX);
-
-    return "SabPaisa Active: " . strtoupper($next);
-
-});
-
-  
 Route::get('/test-country', function () {
 
     $reader = new Reader(storage_path('app/geoip/IP2LOCATION-LITE-DB1.MMDB'));

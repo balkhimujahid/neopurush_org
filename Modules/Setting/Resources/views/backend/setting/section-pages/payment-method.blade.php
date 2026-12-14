@@ -298,6 +298,59 @@
                 </div>
             </div>
 
+            {{-- PayGlocal --}}
+            <div class="form-group border-bottom pb-3">
+                <div class="d-flex justify-content-between align-items-center">
+                    <label class="form-label m-0" for="payment_method_payglocal">{{ __('frontend.payglocal') }}</label>
+                    <input type="hidden" value="0" name="payglocal_payment_method">
+                    <div class="form-check form-switch m-0">
+                        <input class="form-check-input toggle-input" data-toggle-target="#payglocal-fields"
+                            value="1" name="payglocal_payment_method" id="payment_method_payglocal" type="checkbox"
+                            {{ old('payglocal_payment_method', $settings['payglocal_payment_method'] ?? 0) == 1 ? 'checked' : '' }} />
+                    </div>
+                </div>
+            </div>
+            <div id="payglocal-fields"
+                class="ps-3 {{ old('payglocal_payment_method', $settings['payglocal_payment_method'] ?? 0) == 1 ? '' : 'd-none' }}">
+                <div class="row">
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            <label class="form-label" for="payglocal_merchant">{{ __('frontend.merchant') }}</label>
+                            <input type="text" class="form-control @error('payglocal_merchant') is-invalid @enderror"
+                                name="payglocal_merchant" id="payglocal_merchant"
+                                value="{{ old('payglocal_merchant', $settings['payglocal_merchant'] ?? '') }}">
+                            @error('payglocal_merchant')
+                                <div class="text-danger">{{ $message }}</div>
+                            @enderror
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            <label class="form-label" for="payglocal_api_key">{{ __('messages.api_key') }}</label>
+                            <input type="text" class="form-control @error('payglocal_api_key') is-invalid @enderror"
+                                name="payglocal_api_key" id="payglocal_api_key"
+                                value="{{ old('payglocal_api_key', $settings['payglocal_api_key'] ?? '') }}">
+                            @error('payglocal_api_key')
+                                <div class="text-danger">{{ $message }}</div>
+                            @enderror
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            <label class="form-label"
+                                for="payglocal_secret_key">{{ __('setting_payment_method.lbl_secret_key') }}</label>
+                            <input type="text"
+                                class="form-control @error('payglocal_secret_key') is-invalid @enderror"
+                                name="payglocal_secret_key" id="payglocal_secret_key"
+                                value="{{ old('payglocal_secret_key', $settings['payglocal_secret_key'] ?? '') }}">
+                            @error('payglocal_secret_key')
+                                <div class="text-danger">{{ $message }}</div>
+                            @enderror
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             {{-- Sabpaisa --}}
             <div class="form-group border-bottom pb-3">
                 <div class="d-flex justify-content-between align-items-center">

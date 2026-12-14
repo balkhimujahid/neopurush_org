@@ -158,6 +158,7 @@
                         'paypal_payment_method' => 'paypal',
                         'payu_payment_method' => 'payu',
                         'sabpaisa_payment_method' => 'sabpaisa',
+                        'payglocal_payment_method' => 'payglocal',
                         'flutterwave_payment_method' => 'flutterwave',
                         'cashfree_payment_method' => 'cashfree',
                         'rocketpay_payment_method' => 'rocketpay',
@@ -207,6 +208,8 @@
                                                         @elseif($method == 'flutterwave')
                                                             <img src="{{ asset('images/flutterwave.svg') }}"
                                                                 alt="Flutterwave" class="payment-icon">
+                                                        @elseif($method == 'payglocal')
+                                                            <i class="ph-bold ph-credit-card text-primary"></i>
                                                         @else
                                                             <i class="ph-bold ph-credit-card text-primary"></i>
                                                         @endif
@@ -1002,6 +1005,64 @@
                         }
                     });
                 });
+
+                // ===============================
+                // PAYGLOCAL PAYMENT
+                // ===============================
+                $('#payment-form').on('submit', function(e) {
+                    if ($('#payment-method').val() !== 'payglocal') {
+                        return true;
+                    }
+
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+
+                    const btn = $("#paymentSubmitBtn");
+                    if (btn.length) {
+                        btn.prop("disabled", true).text("Processing...");
+                    }
+
+                    const formData = new FormData(this);
+                    const selectedPromotionId = $('.coupon-radio:checked').val();
+                    if (selectedPromotionId) {
+                        formData.append('promotion_id', selectedPromotionId);
+                    }
+
+                    $.ajax({
+                        url: $(this).attr('action'),
+                        method: 'POST',
+                        data: formData,
+                        processData: false,
+                        contentType: false,
+                        headers: {
+                            'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')
+                        },
+                        success: function(response) {
+                            if (btn.length) {
+                                btn.prop("disabled", false).text("Proceed Payment");
+                            }
+                            if (response.redirect) {
+                                window.location.href = response.redirect;
+                            } else {
+                                $('#errorModalMessage').text('Invalid response from PayGlocal.');
+                                $('#errorModal').modal('show');
+                            }
+                        },
+                        error: function(xhr) {
+                            if (btn.length) {
+                                btn.prop("disabled", false).text("Proceed Payment");
+                            }
+                            const errorData = xhr.responseJSON || {};
+                            const errorMessage = errorData.error ||
+                                'PayGlocal payment initialization failed.';
+                            $('#errorModalMessage').text(errorMessage);
+                            if (!$('#errorModal').hasClass('show')) {
+                                $('#errorModal').modal('show');
+                            }
+                        }
+                    });
+                });
+
 
                 // ===============================
                 // SABPAISA PAYMENT

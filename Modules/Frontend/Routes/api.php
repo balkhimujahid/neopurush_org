@@ -82,3 +82,10 @@ Route::prefix('rocketpay')->group(function () {
 
 Route::post('/sabpaisa/init-payment', [PaymentController::class, 'SabPaisaPaymentApi']);
 Route::match(['GET', 'POST'], '/sabpaisa/success', [PaymentController::class, 'SabPaisaSuccessApi']);
+
+Route::middleware(['web'])->group(function () {
+    Route::post('/payglocal/callback', [\Modules\Frontend\Http\Controllers\PaymentController::class, 'handlePayGlocalSuccess']);
+});
+
+Route::post('/payglocal/init-payment', [PaymentController::class, 'PayGlocalPaymentApi']);
+Route::match(['get', 'post'], '/payglocal/callback-api', [PaymentController::class, 'handlePayGlocalSuccessApi']);

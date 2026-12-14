@@ -84,6 +84,7 @@ class PaymentController extends Controller
             'paypal' => 'PayPalPayment',
             'payu' => 'PayUPayment',
             'sabpaisa' => 'SabPaisaPayment',
+            'payglocal' => 'PayGlocalPayment',
             'zwitch' => 'ZwitchPayment',
             'flutterwave' => 'FlutterwavePayment',
             'rocketpay' => 'createRocketpayPayment',
@@ -167,6 +168,425 @@ class PaymentController extends Controller
         }
     }
 
+    protected function PayGlocalPayment(Request $request, $price)
+    {
+        try {
+            $publicKeyPath  = storage_path('app/payglocal/Publickey/') . '8cc91c8d-8030-4660-a9c7-33de886fb495_payglocal_mid.pem';
+            $privateKeyPath = storage_path('app/payglocal/Privatekey/') . 'kId-GteFlP6EwRp3uqy3_ptplvaibhavp5240.pem';
+
+            $isSandbox = false;
+
+            $publicKid      = setting('payglocal_api_key');
+            $merchantId  = setting('payglocal_merchant');
+            $privateKid   = setting('payglocal_secret_key');
+
+            // dd($publicKid, $merchantId, $privateKid, $publicKeyPath, $privateKeyPath);
+
+            if (!$merchantId || !$publicKeyPath || !$privateKeyPath) {
+                return response()->json(['error' => 'PayGlocal credentials not configured.'], 400);
+            }
+
+            $plan_id = $request->input('plan_id');
+            $user = auth()->user();
+            $merchantTxnId = 'PGL_' . time() . rand(1000, 9999);
+
+            // --- 1. JWE Encryption  ---
+            $keyEncryptionAlgorithmManager = new AlgorithmManager([new RSAOAEP256()]);
+            $contentEncryptionAlgorithmManager = new AlgorithmManager([new A128CBCHS256()]);
+            $compressionMethodManager = new CompressionMethodManager([new Deflate()]);
+
+            $jweBuilder = new JWEBuilder(
+                $keyEncryptionAlgorithmManager,
+                $contentEncryptionAlgorithmManager,
+                $compressionMethodManager
+            );
+
+            $jweKey = JWKFactory::createFromKeyFile(
+                $publicKeyPath,
+                null,
+                [
+                    'kid' => $publicKid,
+                    'use' => 'enc',
+                    'alg' => 'RSA-OAEP-256',
+                ]
+            );
+
+            $jweHeader = [
+                'issued-by' => $merchantId,
+                'enc' => 'A128CBC-HS256',
+                'exp' => 30000,
+                'iat' => (string) round(microtime(true) * 1000),
+                'alg' => 'RSA-OAEP-256',
+                'kid' => $publicKid,
+            ];
+
+            $payload = json_encode([
+                "merchantTxnId" => $merchantTxnId,
+                "merchantUniqueId" => $this->generateRandomString(16),
+                "paymentData" => [
+                    "totalAmount" => (string) $price,
+                    "txnCurrency" => "INR",
+                    "billingData" => [
+                        "firstName" => $user->first_name ?? $user->name ?? 'Customer',
+                        "lastName" => $user->last_name ?? ' ',
+                        "emailId" => $user->email,
+                    ]
+                ],
+                "merchantCallbackURL" => url('/api/payglocal/callback') . '?plan_id=' . $plan_id . '&user_id=' . $user->id,
+            ]);
+
+            $jwe = $jweBuilder
+                ->create()
+                ->withPayload($payload)
+                ->withSharedProtectedHeader($jweHeader)
+                ->addRecipient($jweKey)
+                ->build();
+
+            $jweSerializer = new CompactSerializer();
+            $jweToken = $jweSerializer->serialize($jwe, 0);
+
+            // --- 2. JWS Signing  ---
+            $jwsAlgorithmManager = new AlgorithmManager([new RS256()]);
+            $jwsBuilder = new JWSBuilder($jwsAlgorithmManager);
+
+            $jwsKey = JWKFactory::createFromKeyFile(
+                $privateKeyPath,
+                null,
+                [
+                    'kid' => $privateKid,
+                    'use' => 'sig',
+                ]
+            );
+
+            $jwsHeader = [
+                'issued-by' => $merchantId,
+                'is-digested' => 'true',
+                'alg' => 'RS256',
+                'x-gl-enc' => 'true',
+                'x-gl-merchantId' => $merchantId,
+                'kid' => $privateKid,
+            ];
+
+            $hashedPayload = base64_encode(hash('sha256', $jweToken, true));
+            $jwsPayload = json_encode([
+                'digest' => $hashedPayload,
+                'digestAlgorithm' => "SHA-256",
+                'exp' => 300000,
+                'iat' => (string) round(microtime(true) * 1000),
+            ]);
+
+            $jws = $jwsBuilder
+                ->create()
+                ->withPayload($jwsPayload)
+                ->addSignature($jwsKey, $jwsHeader)
+                ->build();
+
+            $jwsSerializer = new JwsCompactSerializer();
+            $jwsToken = $jwsSerializer->serialize($jws, 0);
+
+            // --- 3. API Call ---
+            $endpoint = $isSandbox
+                ? 'https://api.uat.payglocal.in/gl/v1/payments/initiate/paycollect'
+                : 'https://api.prod.payglocal.in/gl/v1/payments/initiate/paycollect';
+
+            $ch = curl_init();
+            curl_setopt_array($ch, [
+                CURLOPT_URL => $endpoint,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_POST => true,
+                CURLOPT_POSTFIELDS => $jweToken,
+                CURLOPT_HTTPHEADER => [
+                    'Content-Type: text/plain',
+                    'x-gl-token-external: ' . $jwsToken,
+                ],
+                CURLOPT_TIMEOUT => 60,
+            ]);
+
+            $response = curl_exec($ch);
+            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+
+            $result = json_decode($response, true);
+
+            if ($httpCode === 200 && isset($result['data']['redirectUrl'])) {
+                session(['payglocal_merchant_txn_id' => $merchantTxnId]);
+                return response()->json(['redirect' => $result['data']['redirectUrl']]);
+            }
+
+            Log::error('PayGlocal Initiation Failed', ['response' => $result, 'http' => $httpCode]);
+            return response()->json(['error' => $result['message'] ?? 'Unable to initiate PayGlocal payment.'], 400);
+        } catch (\Exception $e) {
+            Log::error('PayGlocal Exception: ' . $e->getMessage());
+            return response()->json(['error' => 'Something went wrong with PayGlocal.'], 500);
+        }
+    }
+
+    public function PayGlocalPaymentApi(Request $request)
+    {
+        try {
+            $request->validate([
+                'plan_id' => 'required',
+                'price' => 'required',
+                'user_id' => 'required',
+                'promotion_id' => 'nullable'
+            ]);
+
+            $publicKeyPath  = storage_path('app/payglocal/Publickey/') . '8cc91c8d-8030-4660-a9c7-33de886fb495_payglocal_mid.pem';
+            $privateKeyPath = storage_path('app/payglocal/Privatekey/') . 'kId-GteFlP6EwRp3uqy3_ptplvaibhavp5240.pem';
+
+            $isSandbox = false;
+
+            $publicKid      = setting('payglocal_api_key');
+            $merchantId     = setting('payglocal_merchant');
+            $privateKid     = setting('payglocal_secret_key');
+
+            if (!$merchantId || !$publicKeyPath || !$privateKeyPath) {
+                return response()->json(['success' => false, 'message' => 'PayGlocal credentials not configured.'], 400);
+            }
+
+            $user = User::find($request->user_id);
+            if (!$user) {
+                return response()->json(['success' => false, 'message' => 'User not found.'], 404);
+            }
+
+            $plan_id = $request->plan_id;
+            $price = $request->price;
+            $promotion_id = $request->promotion_id;
+            $merchantTxnId = 'PGL_' . time() . rand(1000, 9999);
+
+            // --- 1. JWE Encryption ---
+            $keyEncryptionAlgorithmManager = new AlgorithmManager([new RSAOAEP256()]);
+            $contentEncryptionAlgorithmManager = new AlgorithmManager([new A128CBCHS256()]);
+            $compressionMethodManager = new CompressionMethodManager([new Deflate()]);
+
+            $jweBuilder = new JWEBuilder(
+                $keyEncryptionAlgorithmManager,
+                $contentEncryptionAlgorithmManager,
+                $compressionMethodManager
+            );
+
+            $jweKey = JWKFactory::createFromKeyFile(
+                $publicKeyPath,
+                null,
+                [
+                    'kid' => $publicKid,
+                    'use' => 'enc',
+                    'alg' => 'RSA-OAEP-256',
+                ]
+            );
+
+            $jweHeader = [
+                'issued-by' => $merchantId,
+                'enc' => 'A128CBC-HS256',
+                'exp' => 30000,
+                'iat' => (string) round(microtime(true) * 1000),
+                'alg' => 'RSA-OAEP-256',
+                'kid' => $publicKid,
+            ];
+
+            $payload = json_encode([
+                "merchantTxnId" => $merchantTxnId,
+                "merchantUniqueId" => $this->generateRandomString(16),
+                "paymentData" => [
+                    "totalAmount" => (string) $price,
+                    "txnCurrency" => "INR",
+                    "billingData" => [
+                        "firstName" => $user->first_name ?? $user->name ?? 'Customer',
+                        "lastName" => $user->last_name ?? ' ',
+                        "emailId" => $user->email,
+                    ]
+                ],
+                "merchantCallbackURL" => url('/api/payglocal/callback-api') . '?plan_id=' . $plan_id . '&user_id=' . $user->id . '&promotion_id=' . $promotion_id,
+            ]);
+
+            $jwe = $jweBuilder->create()->withPayload($payload)->withSharedProtectedHeader($jweHeader)->addRecipient($jweKey)->build();
+            $jweSerializer = new CompactSerializer();
+            $jweToken = $jweSerializer->serialize($jwe, 0);
+
+            // --- 2. JWS Signing ---
+            $jwsAlgorithmManager = new AlgorithmManager([new RS256()]);
+            $jwsBuilder = new JWSBuilder($jwsAlgorithmManager);
+
+            $jwsKey = JWKFactory::createFromKeyFile(
+                $privateKeyPath,
+                null,
+                [
+                    'kid' => $privateKid,
+                    'use' => 'sig',
+                ]
+            );
+
+            $jwsHeader = [
+                'issued-by' => $merchantId,
+                'is-digested' => 'true',
+                'alg' => 'RS256',
+                'x-gl-enc' => 'true',
+                'x-gl-merchantId' => $merchantId,
+                'kid' => $privateKid,
+            ];
+
+            $hashedPayload = base64_encode(hash('sha256', $jweToken, true));
+            $jwsPayload = json_encode([
+                'digest' => $hashedPayload,
+                'digestAlgorithm' => "SHA-256",
+                'exp' => 300000,
+                'iat' => (string) round(microtime(true) * 1000),
+            ]);
+
+            $jws = $jwsBuilder->create()->withPayload($jwsPayload)->addSignature($jwsKey, $jwsHeader)->build();
+            $jwsSerializer = new JwsCompactSerializer();
+            $jwsToken = $jwsSerializer->serialize($jws, 0);
+
+            // --- 3. API Call ---
+            $endpoint = $isSandbox
+                ? 'https://api.uat.payglocal.in/gl/v1/payments/initiate/paycollect'
+                : 'https://api.prod.payglocal.in/gl/v1/payments/initiate/paycollect';
+
+            $ch = curl_init();
+            curl_setopt_array($ch, [
+                CURLOPT_URL => $endpoint,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_POST => true,
+                CURLOPT_POSTFIELDS => $jweToken,
+                CURLOPT_HTTPHEADER => [
+                    'Content-Type: text/plain',
+                    'x-gl-token-external: ' . $jwsToken,
+                ],
+                CURLOPT_TIMEOUT => 60,
+            ]);
+
+            $response = curl_exec($ch);
+            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+
+            $result = json_decode($response, true);
+
+            if ($httpCode === 200 && isset($result['data']['redirectUrl'])) {
+                return response()->json([
+                    'success' => true,
+                    'redirect_url' => $result['data']['redirectUrl'],
+                    'merchant_txn_id' => $merchantTxnId
+                ]);
+            }
+
+            Log::error('PayGlocal API Initiation Failed', ['response' => $result, 'http' => $httpCode]);
+            return response()->json(['success' => false, 'message' => $result['message'] ?? 'Unable to initiate payment.'], 400);
+        } catch (\Exception $e) {
+            Log::error('PayGlocal API Exception: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Something went wrong.'], 500);
+        }
+    }
+
+    public function handlePayGlocalSuccessApi(Request $request)
+    {
+        try {
+            Log::info('===== PayGlocal Success API Called =====');
+            Log::info('Request Data', $request->all());
+            Log::info('Query Params', $request->query());
+
+            // Token get karein
+            $glToken = $request->input('x-gl-token');
+            if (!$glToken) {
+                Log::error('PayGlocal API: Token missing');
+                return redirect()->away('neopurush://payment-failed?message=' . urlencode('Token missing'));
+            }
+
+            // JWT decode
+            $tokenParts = explode('.', $glToken);
+            if (count($tokenParts) !== 3) {
+                Log::error('PayGlocal API: Invalid token format');
+                return redirect()->away('neopurush://payment-failed?message=' . urlencode('Invalid token format'));
+            }
+
+            $base64Payload = strtr($tokenParts[1], '-_', '+/');
+            $decodedString = base64_decode($base64Payload);
+            $paymentData = json_decode($decodedString, true);
+
+            if (!$paymentData) {
+                Log::error('PayGlocal API: Invalid payload');
+                return redirect()->away('neopurush://payment-failed?message=' . urlencode('Invalid payload'));
+            }
+
+            // Amount check
+            $amount = $paymentData['Amount'] ?? $paymentData['amount'] ?? null;
+            if (!$amount) {
+                Log::error('PayGlocal API: Amount missing');
+                return redirect()->away('neopurush://payment-failed?message=' . urlencode('Amount missing'));
+            }
+
+            // Status check
+            if (($paymentData['status'] ?? '') !== 'SENT_FOR_CAPTURE') {
+                Log::warning('PayGlocal API Payment Not Successful', ['status' => $paymentData['status']]);
+                return redirect()->away('neopurush://payment-failed?message=' . urlencode('Payment not successful. Status: ' . ($paymentData['status'] ?? 'Unknown')));
+            }
+
+            $user_id = $request->query('user_id');
+            $plan_id = $request->query('plan_id');
+            $promotion_id = $request->query('promotion_id');
+            $transaction_id = $paymentData['gid'] ?? $paymentData['x-gl-gid'] ?? null;
+
+            if (!$user_id || !$plan_id || !$transaction_id) {
+                Log::error('PayGlocal API: Missing required params', ['user_id' => $user_id, 'plan_id' => $plan_id, 'txn' => $transaction_id]);
+                return redirect()->away('neopurush://payment-failed?message=' . urlencode('Missing required parameters'));
+            }
+
+            $user = User::find($user_id);
+            $plan = Plan::find($plan_id);
+
+            if (!$user) {
+                Log::error("PayGlocal API: User not found for ID {$user_id}");
+                return redirect()->away('neopurush://payment-failed?message=' . urlencode('User not found'));
+            }
+
+            if (!$plan) {
+                Log::error("PayGlocal API: Plan not found for ID {$plan_id}");
+                return redirect()->away('neopurush://payment-failed?message=' . urlencode('Plan not found'));
+            }
+
+            Subscription::where('user_id', $user->id)
+                ->where('status', 'active')
+                ->update(['status' => 'inactive']);
+
+            $start = now();
+            $end = $this->get_plan_expiration_date(
+                $start,
+                $plan->duration,
+                $plan->duration_value
+            );
+
+            $subscription = Subscription::create([
+                'plan_id'      => $plan->id,
+                'user_id'      => $user->id,
+                'start_date'   => $start,
+                'end_date'     => $end,
+                'status'       => 'active',
+                'amount'       => $amount,
+                'payment_id'   => $transaction_id,
+            ]);
+
+            SubscriptionTransactions::create([
+                'user_id'           => $user->id,
+                'amount'            => $amount,
+                'payment_type'      => 'payglocal',
+                'payment_status'    => 'paid',
+                'transaction_id'    => $transaction_id,
+                'subscriptions_id'  => $subscription->id,
+            ]);
+
+            $user->update(['is_subscribe' => 1]);
+
+            Log::info("PayGlocal API: Subscription Activated successfully for User ID {$user_id}, Plan ID {$plan_id}");
+
+            return redirect()->away('neopurush://payment-success');
+        } catch (\Exception $e) {
+            Log::error('PayGlocal API Callback Exception: ' . $e->getMessage(), [
+                'line' => $e->getLine(),
+                'file' => $e->getFile()
+            ]);
+            return redirect()->away('neopurush://payment-failed?message=' . urlencode('Server error'));
+        }
+    }
+
     public function SabPaisaPayment(Request $request)
     {
         // dd($request->all());
@@ -177,7 +597,7 @@ class PaymentController extends Controller
             $merchantId  = setting('sabpaisa_merchant');
             $secretKey   = setting('sabpaisa_secret_key');
 
-                   
+
             // Transaction Details
             $merchantTxnId = 'ORD_' . time() . rand(1000, 9999);
             $amount = (int)($request->price * 100);
@@ -247,8 +667,7 @@ class PaymentController extends Controller
             $apiKey      = setting('sabpaisa_api_key');
             $merchantId  = setting('sabpaisa_merchant');
             $secretKey   = setting('sabpaisa_secret_key');
-			
-          
+
             $user_id = $request->user_id;
             $plan_id = $request->plan_id;
             $price = $request->price;
@@ -1503,6 +1922,8 @@ class PaymentController extends Controller
                 return $this->handlePayUSuccess($request);
             case 'sabpaisa':
                 return $this->handleSabPaisaSuccess($request);
+            case 'payglocal':
+                return $this->handlePayGlocalSuccess($request);
             case 'cashfree':
                 return $this->handleCashfreeSuccess($request);
             case 'cinet':
@@ -1684,7 +2105,90 @@ class PaymentController extends Controller
             'valid_until' => Carbon::parse($end_date)->format('Y-m-d'),
         ]);
     }
+    protected function handlePayGlocalSuccess(Request $request)
+    {
+        try {
+            $glToken = $request->input('x-gl-token');
 
+            if (!$glToken) {
+                Log::error('PayGlocal: Token missing');
+                return redirect('/')->with('error', 'PayGlocal token missing.');
+            }
+
+            // JWT decode
+            $tokenParts = explode('.', $glToken);
+            if (count($tokenParts) !== 3) {
+                return redirect('/')->with('error', 'Invalid PayGlocal token format.');
+            }
+
+            $base64Payload = strtr($tokenParts[1], '-_', '+/');
+            $decodedString = base64_decode($base64Payload);
+            $paymentData = json_decode($decodedString, true);
+
+            if (!$paymentData) {
+                return redirect('/')->with('error', 'Could not decode PayGlocal response.');
+            }
+
+            // ✅ CASE SENSITIVE FIX: Amount aur amount dono handle
+            $amount = $paymentData['Amount'] ?? $paymentData['amount'] ?? null;
+
+            if (!$amount) {
+                Log::error('PayGlocal: Amount not found', ['data' => $paymentData]);
+                return redirect('/')->with('error', 'Payment amount missing.');
+            }
+
+            // Success check
+            if (($paymentData['status'] ?? '') !== 'SENT_FOR_CAPTURE') {
+                Log::warning('PayGlocal Payment Not Successful', ['status' => $paymentData['status']]);
+                return redirect('/')->with('error', 'Payment was not successful. Status: ' . ($paymentData['status'] ?? 'Unknown'));
+            }
+
+            $plan_id = $request->input('plan_id');
+            $user_id = $request->input('user_id');
+
+            // ✅ GID fix
+            $transaction_id = $paymentData['gid'] ?? $paymentData['x-gl-gid'] ?? null;
+
+            if (!$transaction_id) {
+                return redirect('/')->with('error', 'Transaction ID missing.');
+            }
+
+            // ==========================================
+            // MANUALLY LOGIN (Bina request()->session() use kiye)
+            // ==========================================
+            $user = \App\Models\User::find($user_id);
+            if (!$user) {
+                Log::error('PayGlocal: User not found', ['user_id' => $user_id]);
+                return redirect('/')->with('error', 'User not found.');
+            }
+
+            // Auth::login($user); // <- Agar API route hai toh session crash karega, isliye isko Auth::loginUsingId se replace kiya
+            \Illuminate\Support\Facades\Auth::loginUsingId($user->id, true);
+
+            // ==========================================
+            // PROCESS PAYMENT
+            // ==========================================
+            $this->handlePaymentSuccess(
+                $plan_id,
+                $amount,
+                'payglocal',
+                $transaction_id,
+                null,
+                $user_id
+            );
+
+            return redirect('payment-history')->with('success', [
+                'title' => 'Payment Successful!',
+                'message' => 'Your subscription has been activated successfully via PayGlocal.'
+            ]);
+        } catch (\Exception $e) {
+            Log::error('PayGlocal Callback Error: ' . $e->getMessage(), [
+                'line' => $e->getLine(),
+                'file' => $e->getFile()
+            ]);
+            return redirect('/')->with('error', 'Error processing PayGlocal payment.');
+        }
+    }
     protected function handleSabPaisaSuccess(Request $request)
     {
         try {

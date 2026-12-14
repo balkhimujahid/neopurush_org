@@ -1276,6 +1276,47 @@ return [
                 'value' => '', // default value if you want
                 'help' => 'Paste the only the Measurement Id of Google Analytics stream.', // Help text for the input field.
             ],
+            // PayGlocal
+            [
+                'type' => 'checkbox', // input fields type
+                'data' => 'payglocal_payment_method', // data type, string, int, boolean
+                'name' => 'payglocal_payment_method', // unique name for field
+                'label' => 'Is Type', // you know what label it is
+                'rules' => '', // validation rule of laravel
+                'class' => '', // any class for input
+                'value' => '0', // default value if you want
+
+            ],
+            [
+                'type' => 'text', // input fields type
+                'data' => 'payglocal_payment_method', // data type, string, int, boolean
+                'name' => 'payglocal_merchant', // unique name for field
+                'label' => 'paymentcinet', // you know what label it is
+                'rules' => 'required|max:191', // validation rule of laravel
+                'class' => '', // any class for input
+                'value' => '', // default value if you want
+                'help' => 'Paste the only the Measurement Id of Google Analytics stream.', // Help text for the input field.
+            ],
+            [
+                'type' => 'text', // input fields type
+                'data' => 'payglocal_payment_method', // data type, string, int, boolean
+                'name' => 'payglocal_api_key', // unique name for field
+                'label' => 'paymentcinet', // you know what label it is
+                'rules' => 'required|max:191', // validation rule of laravel
+                'class' => '', // any class for input
+                'value' => '', // default value if you want
+                'help' => 'Paste the only the Measurement Id of Google Analytics stream.', // Help text for the input field.
+            ],
+            [
+                'type' => 'text', // input fields type
+                'data' => 'payglocal_payment_method', // data type, string, int, boolean
+                'name' => 'payglocal_secret_key', // unique name for field
+                'label' => 'paymentcinet', // you know what label it is
+                'rules' => 'required|max:191', // validation rule of laravel
+                'class' => '', // any class for input
+                'value' => '', // default value if you want
+                'help' => 'Paste the only the Measurement Id of Google Analytics stream.', // Help text for the input field.
+            ],
             [
                 'type' => 'checkbox', // input fields type
                 'data' => 'rocketpayPayment', // data type, string, int, boolean
